@@ -31,11 +31,9 @@ const array<string, 16> nombres_familias = {
     "Tangente cuadratica absoluta"
 };
 
-// Emula la conversión saturada de f64 a i64 que utilizaba Rust.
 int64_t convertir_a_entero(double valor) {
     if (isnan(valor)) return 0;
 
-    // 2^63: es representable exactamente como double.
     constexpr double LIMITE = 0x1p63;
     if (valor >= LIMITE) return numeric_limits<int64_t>::max();
     if (valor <= -LIMITE) return numeric_limits<int64_t>::min();
@@ -43,7 +41,6 @@ int64_t convertir_a_entero(double valor) {
     return static_cast<int64_t>(valor);
 }
 
-// Las operaciones saturadas evitan desbordamientos de enteros de 64 bits.
 int64_t resta_saturada(int64_t a, int64_t b) {
     constexpr auto MINIMO = numeric_limits<int64_t>::min();
     constexpr auto MAXIMO = numeric_limits<int64_t>::max();
@@ -72,7 +69,7 @@ string Funcion::nombre() const {
 }
 
 int64_t Funcion::evaluar(int turno) const {
-    // t es el turno y k es el número de variante de la función.
+    // t es el turno y k es el numero de variante
     double t = turno;
     double k = variante;
 
@@ -122,9 +119,8 @@ int64_t Funcion::evaluar(int turno) const {
             int periodo = 22 + variante;
             int posicion = (turno % periodo + 2 * variante) % periodo;
 
-            // En el repositorio se usa 11.30 aquí y 1.30 en formula().
-            // Lo conservamos para no cambiar los ataques del juego.
-            double angulo = -0.65 + 11.30 * posicion / (periodo - 1);
+            // El calculo debe coincidir con la formula que ve el jugador.
+            double angulo = -0.65 + 1.30 * posicion / (periodo - 1);
             resultado = round(amplitud * tan(angulo));
             break;
         }
