@@ -2,5 +2,5 @@
 
 #include "funciones.hpp"
 
-// Cantidad de puntos para construir los escuadrones de cada jugador.
+// cantidad de puntos para ahcer equispos
 int calculadora_puntos(const Funcion& funcion, int ataque_inicial);
