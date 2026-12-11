@@ -1,0 +1,138 @@
+#include "bot.hpp"
+#include "combate.hpp"
+#include "funciones.hpp"
+#include "jugador.hpp"
+#include "menu.hpp"
+#include "puntos.hpp"
+
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <vector>
+
+using namespace std;
+
+// Las pantallas informativas usan el mismo marco que el combate.
+void mostrar_reglas() {
+    mostrar_aviso("COMO JUGAR", {
+        "1. Cada jugador tiene el mismo presupuesto de integrantes.",
+        "2. Se crean entre 3 y 10 escuadrones.",
+        "3. Ambos jugadores comparten el ataque de cada ronda.",
+        "4. En tu turno puedes ATACAR o DUPLICAR.",
+        "5. Cada escuadron puede duplicarse como maximo 2 veces.",
+        "6. Eliminar un equipo suma sus puntos originales.",
+        "7. Perder un equipo resta esa misma cantidad de puntos.",
+        "8. Gana quien elimine al rival o tenga mas puntos en 30 rondas.",
+        "9. El modo de un jugador tiene bot facil, normal y dificil."
+    });
+}
+
+void mostrar_catalogo(const vector<Funcion>& funciones) {
+    vector<string> primera = {
+        "TOTAL DE FUNCIONES: " + to_string(funciones.size()),
+        ""
+    };
+    vector<string> segunda = {};
+    for (int familia = 0; familia < 15; ++familia) {
+        const string linea = to_string(familia + 1) + ". "
+            + funciones[static_cast<size_t>(familia * 10)].nombre()
+            + " (10 variantes)";
+        if (familia < 8) primera.push_back(linea);
+        else segunda.push_back(linea);
+    }
+    segunda.push_back("16. " + funciones.back().nombre() + " (especial)");
+    mostrar_aviso("FUNCIONES MATEMATICAS - 1/2", primera);
+    mostrar_aviso("FUNCIONES MATEMATICAS - 2/2", segunda);
+}
+
+// Algunas formulas tienen dos lineas; unificarlas mantiene limpio el recuadro.
+string formula_corta(const Funcion& funcion) {
+    string texto = funcion.formula();
+    replace(texto.begin(), texto.end(), '\n', ' ');
+    return texto;
+}
+
+// El menu de dificultad usa el mismo selector que el resto del juego.
+DificultadBot elegir_dificultad() {
+    int seleccion = seleccionar_opcion("DIFICULTAD DEL BOT",
+        {"Elige como tomara decisiones la computadora:"},
+        {"FACIL - Acciones aleatorias",
+         "NORMAL - Busca eliminaciones",
+         "DIFICIL - Evalua ataque y defensa"}, false);
+
+    if (seleccion == 0) return DificultadBot::Facil;
+    if (seleccion == 1) return DificultadBot::Normal;
+    return DificultadBot::Dificil;
+}
+
+// Comienza una partida sin imprimir una tabla de prueba de 20 turnos.
+void iniciar_partida(const vector<Funcion>& funciones, mt19937& generador,
+                    bool contra_bot) {
+    DificultadBot dificultad = DificultadBot::Normal;
+    if (contra_bot) dificultad = elegir_dificultad();
+    uniform_int_distribution<size_t> distribucion(0, funciones.size() - 1);
+    const Funcion& seleccionada = funciones[distribucion(generador)];
+
+    // El promedio matematico se sigue calculando en puntos.cpp,
+    // aunque ya no se muestren los 20 turnos en pantalla.
+    int presupuesto = calculadora_puntos(seleccionada, ATAQUE_INICIAL);
+
+    const string funcion_resumen = formula_corta(seleccionada);
+
+    Jugador jugador1 = crear_jugador("Jugador 1", presupuesto, funcion_resumen);
+    if (contra_bot) {
+        Jugador computadora = crear_bot(presupuesto, dificultad, generador);
+        vector<string> datos = {
+            "La computadora ha creado sus escuadrones:",
+            "Presupuesto total: " + to_string(presupuesto)
+        };
+        for (size_t i = 0; i < computadora.escuadrones.size(); ++i) {
+            datos.push_back("E" + to_string(i + 1) + ": "
+                + to_string(computadora.escuadrones[i].integrantes_iniciales)
+                + " integrantes");
+        }
+        mostrar_aviso("FORMACION DE LA COMPUTADORA", datos);
+        jugar_combate_vs_bot(jugador1, computadora, seleccionada, dificultad, generador);
+    } else {
+        Jugador jugador2 = crear_jugador("Jugador 2", presupuesto, funcion_resumen);
+        jugar_combate(jugador1, jugador2, seleccionada);
+    }
+}
+
+int main() {
+    try {
+        // Toda la aplicación comparte la misma pantalla temporal.
+        // Así el menú anterior no reaparece al comenzar una partida.
+        SesionPantalla sesion;
+        const vector<Funcion> funciones = generar_funciones();
+        random_device semilla;
+        mt19937 generador(semilla());
+
+        while (true) {
+            OpcionMenu opcion = mostrar_menu_principal();
+
+            switch (opcion) {
+                case OpcionMenu::JugarBot:
+                    iniciar_partida(funciones, generador, true);
+                    break;
+                case OpcionMenu::Jugar:
+                    iniciar_partida(funciones, generador, false);
+                    break;
+                case OpcionMenu::Reglas:
+                    mostrar_reglas();
+                    break;
+                case OpcionMenu::Funciones:
+                    mostrar_catalogo(funciones);
+                    break;
+                case OpcionMenu::Salir:
+                    limpiar_pantalla();
+                    return 0;
+            }
+        }
+    } catch (const exception& error) {
+        cerr << "\nError: " << error.what() << '\n';
+        return 1;
+    }
+}

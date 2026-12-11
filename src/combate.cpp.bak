@@ -1,0 +1,257 @@
+#include "combate.hpp"
+#include "entrada.hpp"
+#include "menu.hpp"
+
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+
+using namespace std;
+
+// ---------------- REGLAS DEL COMBATE ----------------
+
+int contar_escuadrones_vivos(const Jugador& jugador) {
+    int vivos = 0;
+    for (const Escuadron& equipo : jugador.escuadrones) {
+        if (equipo.integrantes_actuales > 0) ++vivos;
+    }
+    return vivos;
+}
+
+bool atacar_escuadron(Jugador& atacante, Jugador& defensor,
+                      size_t indice_objetivo, int fuerza) {
+    if (indice_objetivo >= defensor.escuadrones.size() || fuerza < 1) {
+        return false;
+    }
+
+    Escuadron& objetivo = defensor.escuadrones[indice_objetivo];
+    if (objetivo.integrantes_actuales == 0) return false;
+
+    int dano = min(objetivo.integrantes_actuales, fuerza);
+    objetivo.integrantes_actuales -= dano;
+
+    if (objetivo.integrantes_actuales == 0) {
+        atacante.puntuacion += objetivo.valor_puntos;
+        defensor.puntuacion -= objetivo.valor_puntos;
+        ++atacante.eliminaciones;
+        ++defensor.escuadrones_perdidos;
+    }
+    return true;
+}
+
+bool duplicar_escuadron(Jugador& jugador, size_t indice_escuadron) {
+    if (indice_escuadron >= jugador.escuadrones.size()) {
+        return false;
+    }
+
+    Escuadron& equipo = jugador.escuadrones[indice_escuadron];
+    if (equipo.integrantes_actuales == 0 || equipo.duplicaciones >= MAX_DUPLICACIONES
+        || equipo.integrantes_actuales > numeric_limits<int>::max() / 2) {
+        return false;
+    }
+
+    equipo.integrantes_actuales *= 2;
+    ++equipo.duplicaciones;
+    return true;
+}
+
+// ---------------- INTERFAZ DE TERMINAL ----------------
+
+namespace {
+
+bool puede_duplicar(const Jugador& jugador) {
+    for (const Escuadron& equipo : jugador.escuadrones) {
+        if (equipo.integrantes_actuales > 0
+            && equipo.duplicaciones < MAX_DUPLICACIONES
+            && equipo.integrantes_actuales <= numeric_limits<int>::max() / 2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Texto compacto para mostrar un escuadron junto al del rival.
+string resumen_escuadron(const Jugador& jugador, size_t indice) {
+    if (indice >= jugador.escuadrones.size()) return "";
+
+    const Escuadron& equipo = jugador.escuadrones[indice];
+    ostringstream texto;
+    texto << (indice + 1) << ") ";
+
+    if (equipo.integrantes_actuales == 0) {
+        texto << "ELIMINADO";
+    } else {
+        texto << equipo.integrantes_actuales << " integrantes"
+              << " | " << equipo.valor_puntos << " pts"
+              << " | " << equipo.duplicaciones << "/" << MAX_DUPLICACIONES;
+    }
+    return texto.str();
+}
+
+// Una pantalla por turno, en lugar de acumular mensajes de 30 rondas.
+void mostrar_tablero(const Jugador& jugador1, const Jugador& jugador2,
+                     const Funcion& funcion, int ronda, int fuerza,
+                     const string& turno_de) {
+    limpiar_pantalla();
+
+    cout << "========== RONDA " << ronda << "/" << MAX_RONDAS << " ==========\n"
+         << "Funcion: " << funcion.nombre() << " (variante "
+         << funcion.variante << ")\n"
+         << "Ataque actual: " << fuerza << "\n\n";
+
+    cout << left << setw(42)
+         << (jugador1.nombre + " | Puntos: " + to_string(jugador1.puntuacion))
+         << (jugador2.nombre + " | Puntos: " + to_string(jugador2.puntuacion))
+         << '\n';
+    cout << string(82, '-') << '\n';
+
+    size_t cantidad = max(jugador1.escuadrones.size(), jugador2.escuadrones.size());
+    for (size_t i = 0; i < cantidad; ++i) {
+        cout << left << setw(42) << resumen_escuadron(jugador1, i)
+             << resumen_escuadron(jugador2, i) << '\n';
+    }
+
+    cout << string(82, '-') << '\n'
+         << "Turno de: " << turno_de << "\n";
+}
+
+// Pausa solo en una terminal interactiva; las pruebas automatizadas no se bloquean.
+void pausar_entre_turnos() {
+    if (!isatty(STDIN_FILENO)) return;
+    cout << "\nPresiona Enter para continuar..." << flush;
+    string linea;
+    getline(cin, linea);
+}
+
+size_t elegir_escuadron(const Jugador& jugador, bool para_duplicar) {
+    while (true) {
+        int numero = leer_entero(
+            para_duplicar ? "Escuadron propio a duplicar: "
+                          : "Escuadron enemigo a atacar: ",
+            1,
+            static_cast<int>(jugador.escuadrones.size())
+        );
+        size_t indice = static_cast<size_t>(numero - 1);
+        const Escuadron& equipo = jugador.escuadrones[indice];
+
+        if (equipo.integrantes_actuales == 0) {
+            cout << "Ese escuadron ya fue eliminado.\n";
+        } else if (para_duplicar && equipo.duplicaciones >= MAX_DUPLICACIONES) {
+            cout << "Ese escuadron ya alcanzo el limite de duplicaciones.\n";
+        } else if (para_duplicar
+                   && equipo.integrantes_actuales > numeric_limits<int>::max() / 2) {
+            cout << "Ese escuadron es demasiado grande para duplicarlo.\n";
+        } else {
+            return indice;
+        }
+    }
+}
+
+void realizar_turno(Jugador& actual, Jugador& rival,
+                   const Jugador& jugador1, const Jugador& jugador2,
+                   const Funcion& funcion, int ronda, int fuerza) {
+    mostrar_tablero(jugador1, jugador2, funcion, ronda, fuerza, actual.nombre);
+
+    while (true) {
+        cout << "\n1) Atacar     2) Duplicar\n";
+        int accion = leer_entero("Accion: ", 1, 2);
+
+        if (accion == 1) {
+            size_t indice = elegir_escuadron(rival, false);
+            int antes = rival.escuadrones[indice].integrantes_actuales;
+            int valor = rival.escuadrones[indice].valor_puntos;
+
+            atacar_escuadron(actual, rival, indice, fuerza);
+
+            int restantes = rival.escuadrones[indice].integrantes_actuales;
+            cout << "\nAtaque: -" << antes - restantes
+                 << " integrantes al escuadron " << indice + 1 << ".\n";
+            if (restantes == 0) {
+                cout << "Escuadron eliminado: +" << valor << " para "
+                     << actual.nombre << " y -" << valor << " para "
+                     << rival.nombre << ".\n";
+            }
+            break;
+        }
+
+        if (!puede_duplicar(actual)) {
+            cout << "Ya no tienes escuadrones disponibles para duplicar.\n";
+            continue;
+        }
+
+        size_t indice = elegir_escuadron(actual, true);
+        int antes = actual.escuadrones[indice].integrantes_actuales;
+        duplicar_escuadron(actual, indice);
+
+        cout << "\nEscuadron " << indice + 1 << " duplicado: "
+             << antes << " -> " << actual.escuadrones[indice].integrantes_actuales
+             << " integrantes. Su valor en puntos no cambia.\n";
+        break;
+    }
+    pausar_entre_turnos();
+}
+
+void mostrar_resultado(const Jugador& jugador1, const Jugador& jugador2,
+                       bool victoria_por_eliminacion) {
+    limpiar_pantalla();
+    cout << "========== RESULTADO FINAL ==========\n\n"
+         << jugador1.nombre << ": " << jugador1.puntuacion << " puntos | "
+         << contar_escuadrones_vivos(jugador1) << " escuadrones vivos\n"
+         << jugador2.nombre << ": " << jugador2.puntuacion << " puntos | "
+         << contar_escuadrones_vivos(jugador2) << " escuadrones vivos\n\n";
+
+    if (victoria_por_eliminacion) {
+        cout << "Victoria por eliminacion total.\n";
+    } else {
+        cout << "Se alcanzo el limite de " << MAX_RONDAS << " rondas.\n";
+    }
+
+    const Jugador* ganador = nullptr;
+    if (contar_escuadrones_vivos(jugador1) == 0) {
+        ganador = &jugador2;
+    } else if (contar_escuadrones_vivos(jugador2) == 0) {
+        ganador = &jugador1;
+    } else if (jugador1.puntuacion > jugador2.puntuacion) {
+        ganador = &jugador1;
+    } else if (jugador2.puntuacion > jugador1.puntuacion) {
+        ganador = &jugador2;
+    } else if (contar_escuadrones_vivos(jugador1) > contar_escuadrones_vivos(jugador2)) {
+        ganador = &jugador1;
+    } else if (contar_escuadrones_vivos(jugador2) > contar_escuadrones_vivos(jugador1)) {
+        ganador = &jugador2;
+    }
+
+    if (ganador) {
+        cout << "GANADOR: " << ganador->nombre << "\n";
+    } else {
+        cout << "EMPATE.\n";
+    }
+}
+
+} // namespace
+
+void jugar_combate(Jugador& jugador1, Jugador& jugador2, const Funcion& funcion) {
+    for (int ronda = 1; ronda <= MAX_RONDAS; ++ronda) {
+        // El ataque se calcula una vez y se comparte entre ambos jugadores.
+        int fuerza = static_cast<int>(funcion.ataque(ATAQUE_INICIAL, ronda - 1));
+
+        // Mismo orden siempre: evita dos turnos seguidos al pasar de ronda.
+        realizar_turno(jugador1, jugador2, jugador1, jugador2, funcion, ronda, fuerza);
+        if (contar_escuadrones_vivos(jugador2) == 0) {
+            mostrar_resultado(jugador1, jugador2, true);
+            return;
+        }
+
+        realizar_turno(jugador2, jugador1, jugador1, jugador2, funcion, ronda, fuerza);
+        if (contar_escuadrones_vivos(jugador1) == 0) {
+            mostrar_resultado(jugador1, jugador2, true);
+            return;
+        }
+    }
+
+    mostrar_resultado(jugador1, jugador2, false);
+}

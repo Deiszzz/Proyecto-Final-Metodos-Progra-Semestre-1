@@ -153,14 +153,9 @@ void dibujar_menu(int seleccion) {
     }
 
     separador();
-    imprimir("FLECHAS / W-S: MOVER  |  ENTER: ELEGIR  |  ESC: SALIR");
+    imprimir("FLECHAS / W-S: MOVER  |  ENTER: ELEGIR  |  ESC:SALIR");
     mover_cursor(fila + renglon, columna);
     cout << CIAN << "╚" << repetir("═", ANCHO_INTERIOR) << "╝" << NORMAL;
-
-    if (fila + ALTO_MENU + 1 <= filas) {
-        mover_cursor(fila + ALTO_MENU + 1, columna);
-        cout << GRIS << "C++20  -  Estrategia matematica por turnos" << NORMAL;
-    }
     cout << flush;
 }
 

@@ -1,0 +1,175 @@
+#include "bot.hpp"
+#include "combate.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+using namespace std;
+
+namespace {
+
+// Reune los indices que realmente se pueden seleccionar en este turno.
+vector<size_t> objetivos_vivos(const Jugador& jugador) {
+    vector<size_t> indices;
+    for (size_t i = 0; i < jugador.escuadrones.size(); ++i) {
+        if (jugador.escuadrones[i].integrantes_actuales > 0) {
+            indices.push_back(i);
+        }
+    }
+    return indices;
+}
+
+vector<size_t> duplicaciones_posibles(const Jugador& jugador) {
+    vector<size_t> indices;
+    for (size_t i = 0; i < jugador.escuadrones.size(); ++i) {
+        const Escuadron& equipo = jugador.escuadrones[i];
+        if (equipo.integrantes_actuales > 0 &&
+            equipo.duplicaciones < MAX_DUPLICACIONES &&
+            equipo.integrantes_actuales <= numeric_limits<int>::max() / 2) {
+            indices.push_back(i);
+        }
+    }
+    return indices;
+}
+
+// Aleatoriedad reproducible en las pruebas al reutilizar el generador recibido.
+size_t elemento_aleatorio(const vector<size_t>& indices, mt19937& generador) {
+    uniform_int_distribution<size_t> distribucion(0, indices.size() - 1);
+    return indices[distribucion(generador)];
+}
+
+// Entre los objetivos empatados elegimos siempre el primero: facilita probar la IA.
+size_t objetivo_mas_conveniente(const Jugador& rival, int fuerza) {
+    size_t mejor = 0;
+    double mejor_valor = -1.0;
+    for (size_t i = 0; i < rival.escuadrones.size(); ++i) {
+        const Escuadron& equipo = rival.escuadrones[i];
+        if (equipo.integrantes_actuales <= 0) continue;
+
+        const int dano = min(fuerza, equipo.integrantes_actuales);
+        // Una eliminacion proporciona puntuacion y le resta puntos al rival.
+        const double valor = (dano == equipo.integrantes_actuales ? 1000.0 : 0.0)
+            + (static_cast<double>(dano) / equipo.integrantes_actuales)
+              * equipo.valor_puntos;
+        if (valor > mejor_valor) {
+            mejor_valor = valor;
+            mejor = i;
+        }
+    }
+    return mejor;
+}
+
+} // namespace
+
+Jugador crear_bot(int presupuesto, DificultadBot dificultad, mt19937& generador) {
+    if (presupuesto < MIN_ESCUADRONES) {
+        throw invalid_argument("Presupuesto insuficiente para formar el bot.");
+    }
+
+    int minimo = MIN_ESCUADRONES;
+    int maximo = min(MAX_ESCUADRONES, presupuesto);
+    if (dificultad == DificultadBot::Normal) {
+        minimo = min(4, maximo);
+        maximo = min(6, maximo);
+    } else if (dificultad == DificultadBot::Dificil) {
+        maximo = min(4, maximo);
+    }
+
+    uniform_int_distribution<int> cantidad_aleatoria(minimo, maximo);
+    const int cantidad = cantidad_aleatoria(generador);
+    Jugador bot;
+    bot.nombre = "Computadora";
+    bot.escuadrones.reserve(static_cast<size_t>(cantidad));
+
+    int restantes = presupuesto;
+    for (int i = 0; i < cantidad; ++i) {
+        const int pendientes = cantidad - i - 1;
+        const int maximo_actual = restantes - pendientes;
+        int integrantes = restantes;
+
+        if (pendientes > 0) {
+            if (dificultad == DificultadBot::Facil) {
+                uniform_int_distribution<int> reparto(1, maximo_actual);
+                integrantes = reparto(generador);
+            } else {
+                // Normal/dificil distribuyen los integrantes de manera equilibrada.
+                const int equilibrio = restantes / (pendientes + 1);
+                const int variacion = dificultad == DificultadBot::Dificil ? 2 : 5;
+                uniform_int_distribution<int> ajuste(-variacion, variacion);
+                integrantes = clamp(equilibrio + ajuste(generador), 1, maximo_actual);
+            }
+        }
+
+        bot.escuadrones.push_back({integrantes, integrantes,
+                                  integrantes * PUNTOS_POR_INTEGRANTE, 0});
+        restantes -= integrantes;
+    }
+    return bot;
+}
+
+AccionBot elegir_accion_bot(const Jugador& bot, const Jugador& rival,
+                           int ataque_actual, int ronda,
+                           DificultadBot dificultad, mt19937& generador) {
+    const vector<size_t> objetivos = objetivos_vivos(rival);
+    const vector<size_t> duplicables = duplicaciones_posibles(bot);
+    if (objetivos.empty()) {
+        throw invalid_argument("El bot no tiene objetivos disponibles.");
+    }
+    if (ataque_actual < 1) {
+        throw invalid_argument("El ataque debe ser positivo.");
+    }
+
+    if (dificultad == DificultadBot::Facil) {
+        // Rival sencillo: actua al azar y no calcula el mejor objetivo.
+        uniform_int_distribution<int> dado(1, 100);
+        if (!duplicables.empty() && dado(generador) <= 30) {
+            return {TipoAccionBot::Duplicar, elemento_aleatorio(duplicables, generador)};
+        }
+        return {TipoAccionBot::Atacar, elemento_aleatorio(objetivos, generador)};
+    }
+
+    const size_t objetivo = objetivo_mas_conveniente(rival, ataque_actual);
+
+    // Normal y dificil siempre prefieren una eliminacion inmediata.
+    if (rival.escuadrones[objetivo].integrantes_actuales <= ataque_actual) {
+        return {TipoAccionBot::Atacar, objetivo};
+    }
+
+    if (dificultad == DificultadBot::Normal) {
+        // Se defiende un equipo vulnerable, si quedan duplicaciones.
+        for (size_t i : duplicables) {
+            if (bot.escuadrones[i].integrantes_actuales <= ataque_actual && ronda < MAX_RONDAS) {
+                return {TipoAccionBot::Duplicar, i};
+            }
+        }
+        return {TipoAccionBot::Atacar, objetivo};
+    }
+
+    // Dificil: evalua una aproximacion del beneficio de atacar o proteger.
+    // No conoce las decisiones futuras del jugador ni modifica los equipos.
+    const Escuadron& enemigo = rival.escuadrones[objetivo];
+    const double progreso = static_cast<double>(min(ataque_actual, enemigo.integrantes_actuales))
+                            / enemigo.integrantes_actuales;
+    double mejor_puntaje = progreso * enemigo.valor_puntos * 2.0;
+    AccionBot mejor_accion{TipoAccionBot::Atacar, objetivo};
+
+    if (ronda < MAX_RONDAS) {
+        for (size_t i : duplicables) {
+            const Escuadron& propio = bot.escuadrones[i];
+            // Conviene mas preservar escuadrones valiosos en riesgo de eliminacion.
+            const bool vulnerable = propio.integrantes_actuales <= ataque_actual;
+            const double defensa = vulnerable
+                ? propio.valor_puntos * 2.2
+                : (static_cast<double>(ataque_actual) / propio.integrantes_actuales)
+                    * propio.valor_puntos * 0.5;
+            const double penalizacion = propio.duplicaciones * 3.0;
+            if (defensa - penalizacion > mejor_puntaje) {
+                mejor_puntaje = defensa - penalizacion;
+                mejor_accion = {TipoAccionBot::Duplicar, i};
+            }
+        }
+    }
+    return mejor_accion;
+}
